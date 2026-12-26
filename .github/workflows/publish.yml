@@ -26,6 +26,16 @@ jobs:
           unzip -q mido-part-2.zip -d site
           test -f site/index.html
           test -f site/manifest.webmanifest
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('site/index.html')
+          html = p.read_text(encoding='utf-8')
+          tag = '<meta name="robots" content="noindex, nofollow, noimageindex">'
+          html, count = re.subn(r'<head(?:\s[^>]*)?>', lambda m: m.group(0) + '\n' + tag, html, count=1, flags=re.I)
+          assert count == 1
+          p.write_text(html, encoding='utf-8')
+          PY
           test "$(find site/media -type f | wc -l)" -eq 1493
       - name: Configure Pages
         uses: actions/configure-pages@v5
