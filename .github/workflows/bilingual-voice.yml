@@ -1,0 +1,123 @@
+name: Improve English and Mandarin in program 2
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Publish MIDO's software"]
+    types: [completed]
+permissions:
+  contents: read
+  actions: read
+  pages: write
+  id-token: write
+concurrency:
+  group: bilingual-voice-overlay
+  cancel-in-progress: false
+jobs:
+  render:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Preserve previously generated new voices
+        id: voice-cache
+        uses: actions/cache@v4
+        with:
+          path: overlay-voices
+          key: second-app-neural-en-zh-v1-${{ matrix.shard }}-${{ hashFiles('.github/workflows/bilingual_voice.py', 'mido-new-programs.zip') }}
+      - name: Extract second program
+        if: steps.voice-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p site
+          unzip -q mido-new-programs.zip -d site
+      - uses: actions/setup-python@v5
+        if: steps.voice-cache.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.12"
+      - name: Install both natural voice engines
+        if: steps.voice-cache.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install --upgrade kokoro-onnx soundfile "misaki[en]" unicode-rbnf "sherpa-onnx==1.12.34"
+          if ! command -v espeak-ng >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y espeak-ng ffmpeg
+          fi
+          mkdir -p models
+          curl -fL --retry 3 -o models/kokoro-v1.0.int8.onnx https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.int8.onnx
+          curl -fL --retry 3 -o models/voices-v1.0.bin https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin
+          curl -fL --retry 3 -o models/mandarin.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2
+          tar -xjf models/mandarin.tar.bz2 -C models
+          test -s models/vits-melo-tts-zh_en/model.onnx
+      - name: Render natural English and Mandarin
+        if: steps.voice-cache.outputs.cache-hit != 'true'
+        env:
+          ONNX_PROVIDER: CPUExecutionProvider
+          OMP_NUM_THREADS: "2"
+          OPENBLAS_NUM_THREADS: "1"
+        run: python .github/workflows/bilingual_voice.py render --shard ${{ matrix.shard }} --shards 4
+      - name: Verify shard and save recordings
+        run: test "$(find overlay-voices -name '*.mp3' -type f | wc -l)" -eq 60
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bilingual-${{ matrix.shard }}
+          path: overlay-voices/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+  publish-second:
+    needs: render
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Find the last successful full software publication
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/publish.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id')"
+          test -n "$run_id" && test "$run_id" != null
+          echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "Reusing full software site from run $run_id, not rebuilding the other programs."
+      - name: Download exact working site
+        uses: actions/download-artifact@v4
+        with:
+          name: github-pages
+          path: base-site
+          run-id: ${{ steps.base.outputs.run-id }}
+          github-token: ${{ github.token }}
+      - name: Extract the full software site
+        run: |
+          mkdir -p site
+          tar -xf base-site/artifact.tar -C site
+          test -f site/grammar-chinese/index.html
+          test -f site/grammar-arabic/index.html
+          test -f site/grammar-english/index.html
+          test -f site/mido-classic/index.html
+          test -f site/games/index.html
+      - name: Download new bilingual recordings
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bilingual-*
+          path: overlay-voices
+          merge-multiple: true
+      - name: Replace only the second program audio
+        run: |
+          sha256sum site/grammar-arabic/index.html site/grammar-english/index.html site/mido-classic/index.html site/games/index.html > other-programs.sha256
+          python3 .github/workflows/bilingual_voice.py assemble
+          sha256sum -c other-programs.sha256
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Upload site with second program updated
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - name: Publish the new second program
+        id: deployment
+        uses: actions/deploy-pages@v4
