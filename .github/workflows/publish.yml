@@ -37,6 +37,21 @@ jobs:
           p.write_text(html, encoding='utf-8')
           PY
           test "$(find site/media -type f | wc -l)" -eq 1493
+      - name: Add independently linked Mido programs
+        run: |
+          if [ -f mido-new-programs.zip ]; then
+            unzip -q mido-new-programs.zip -d site
+            for app in games grammar-arabic grammar-chinese grammar-english pop-challenge; do
+              test -f "site/$app/index.html"
+            done
+            test "$(find site/games/games -name '*.html' | wc -l)" -eq 52
+          fi
+          if [ -f mido-classic-1.zip ] && [ -f mido-classic-2.zip ]; then
+            unzip -q mido-classic-1.zip -d site
+            unzip -q mido-classic-2.zip -d site
+            test -f site/mido-classic/index.html
+            test "$(find site/mido-classic/media -type f | wc -l)" -eq 1493
+          fi
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload site
