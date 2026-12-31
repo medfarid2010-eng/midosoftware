@@ -52,27 +52,44 @@ jobs:
             test -f site/mido-classic/index.html
             test "$(find site/mido-classic/media -type f | wc -l)" -eq 1493
           fi
-      - name: Build Android-compatible recorded lesson audio
+      - name: Set up neural voice runtime
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and download neutral neural voices
         run: |
-          if ! command -v espeak-ng >/dev/null || ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y espeak-ng ffmpeg
+          python -m pip install --upgrade piper-tts
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y ffmpeg; fi
+          mkdir -p voice-models
+          cd voice-models
+          if python -c 'import piper_tts' 2>/dev/null; then
+            python -m piper_tts.download_voices en_US-joe-medium ar_JO-kareem-medium zh_CN-chaowen-medium
+          else
+            python -m piper.download_voices en_US-joe-medium ar_JO-kareem-medium zh_CN-chaowen-medium
           fi
+          test -s en_US-joe-medium.onnx
+          test -s ar_JO-kareem-medium.onnx
+          test -s zh_CN-chaowen-medium.onnx
+      - name: Render neutral recorded voices for all lessons
+        env:
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
           python3 - <<'PY'
           #!/usr/bin/env python3
-          # Generated audio: eSpeak NG; open-source offline speech synthesis.
-          GRAMMAR_JS='/* Teacher Mido: recorded lesson audio for mobile browsers. */\n(function(){\n  "use strict";\n  var script=document.currentScript, variant=script.getAttribute("data-variant");\n  var offline=window.MIDO_OFFLINE_AUDIO||null;\n  var base=offline?"":new URL("./",script.src).href;\n  var bilingual=variant!=="english", other=variant==="chinese"?"zh":"ar";\n  var preferRecorded=!!offline||/Android|MicroMessenger|WhatsApp|FBAN|FBAV|; wv\\)/i.test(navigator.userAgent||"")||!window.speechSynthesis||!window.SpeechSynthesisUtterance;\n  var player=document.createElement("audio");\n  player.preload="none";player.setAttribute("playsinline","");player.setAttribute("webkit-playsinline","");player.volume=1;\n  player.style.display="none";document.body.appendChild(player);\n  var oldStop=window.stopVoice,oldPlay=window.playVoice,oldStatus=window.setVoiceStatus,oldBind=window.bindVoice;\n  var serial=0,now=null,lastNative=null;\n  function msg(en,ar,zh){return variant==="arabic"?en+" • "+ar:variant==="chinese"?en+" • "+zh:en}\n  function status(s){oldStatus(s)}\n  function sync(){if(bilingual)window.syncAllVoice();else window.syncVoice()}\n  function clearPlayer(){serial++;now=null;player.onplaying=player.onended=player.onerror=player.onwaiting=null;try{player.pause();player.removeAttribute("src");player.load()}catch(e){}}\n  window.stopVoice=function(){clearPlayer();lastNative=null;oldStop.apply(this,arguments)};\n  function finish(token,s){if(token!==serial)return;clearPlayer();oldStop();status(s)}\n  function active(lang){if(bilingual)window.activeVoice=lang;window.currentSpeech=player;sync()}\n  function path(lang,n){var key=(variant==="english"?"full":lang)+"/"+("000"+n).slice(-3)+".mp3";return offline?offline[key]:base+key}\n  function recorded(lang,n){\n    window.stopVoice();var token=++serial;now={lang:lang,n:n};active(lang);\n    status(msg("Loading recorded audio…","جاري تحميل الصوت المسجّل…","正在加载录音…"));\n    player.src=path(lang,n);player.playbackRate=state.slow?0.78:1;\n    try{player.preservesPitch=true;player.webkitPreservesPitch=true}catch(e){}\n    player.onplaying=function(){if(token===serial)status(msg("Playing recorded audio","الصوت يعمل الآن","正在播放录音"))};\n    player.onwaiting=function(){if(token===serial)status(msg("Loading audio…","جاري تحميل الصوت…","正在加载音频…"))};\n    player.onended=function(){finish(token,msg("Finished — tap to listen again","انتهى الصوت — اضغط للاستماع مرة أخرى","播放结束，点击重听"))};\n    function fail(){finish(token,msg("Audio could not start. Tap again or open in Chrome.","تعذّر تشغيل الصوت. اضغط عليه مرة أخرى أو افتح الرابط في Chrome.","无法播放，请重试或在 Chrome 中打开。"))}\n    player.onerror=fail;\n    try{var promise=player.play();if(promise&&promise.catch)promise.catch(fail)}catch(e){fail()}\n  }\n  function getLang(id){return bilingual?(id==="playerEn"?"en":other):"en"}\n  function matchedVoice(lang){try{return speechSynthesis.getVoices().some(function(v){return String(v.lang||"").toLowerCase().split(/[-_]/)[0]===lang})}catch(e){return false}}\n  window.playVoice=function(id){\n    var lang=getLang(id),n=Number(state.cur);if(n<1||n>120||!n)return;\n    if(now&&now.lang===lang){window.stopVoice();status(msg("Stopped","تم الإيقاف","已停止"));return}\n    if(preferRecorded||!matchedVoice(lang)){recorded(lang,n);return}\n    if(lastNative&&lastNative.lang===lang&&window.currentSpeech){window.stopVoice();status(msg("Stopped","تم الإيقاف","已停止"));return}\n    oldPlay.apply(this,arguments);lastNative={lang:lang,n:n};\n  };\n  window.setVoiceStatus=function(s){\n    if(lastNative&&/Voice unavailable|Voice not available/i.test(s)){\n      var x=lastNative;preferRecorded=true;recorded(x.lang,x.n);return\n    }\n    oldStatus(s)\n  };\n  window.bindVoice=function(){\n    oldBind.apply(this,arguments);\n    var b=document.getElementById("slowBtn");\n    if(b)b.onclick=function(){state.slow=!state.slow;this.textContent="🐢 Slow "+(state.slow?"ON":"OFF");this.className="voiceBtn vSlow"+(state.slow?" on":"");if(now){player.playbackRate=state.slow?0.78:1}else if(lastNative&&window.currentSpeech){var x=lastNative;window.stopVoice();window.playVoice(x.lang==="en"?"playerEn":variant==="chinese"?"playerZh":"playerAr")}};\n    var el=document.getElementById("voiceStatus");\n    if(el&&!document.getElementById("midoVoiceMode")){\n      var toggle=document.createElement("button");toggle.id="midoVoiceMode";toggle.type="button";toggle.className="voiceBtn";toggle.style.cssText="display:block;margin:8px auto 4px;min-height:38px;font-size:14px;padding:7px 12px";\n      function label(){toggle.textContent=preferRecorded?msg("Use device voice (optional)","استخدام صوت الجهاز (اختياري)","使用设备语音（可选）"):msg("Use recorded audio","استخدام الصوت المسجّل","使用录音")}\n      label();\n      toggle.onclick=function(){window.stopVoice();preferRecorded=!preferRecorded;label();status(preferRecorded?msg("Recorded audio selected","تم اختيار الصوت المسجّل","已选择录音"):msg("Device voice selected; recorded audio available if needed","تم اختيار صوت الجهاز، والصوت المسجّل متاح عند الحاجة","已选择设备语音，必要时会使用录音"))};\n      el.insertAdjacentElement("afterend",toggle);\n    }\n  };\n  if(document.getElementById("voiceEn"))window.bindVoice(state.cur);\n  var download=document.getElementById("offlineBtn");\n  if(download&&!offline)download.onclick=function(){var a=document.createElement("a");a.href=new URL("offline.html",location.href).href;a.download="Mido Grammar "+variant+" - Android.html";document.body.appendChild(a);a.click();a.remove()};\n  if(download&&offline)download.onclick=function(){var a=document.createElement("a");a.href=location.href;a.download="Mido Grammar "+variant+" - Android.html";document.body.appendChild(a);a.click();a.remove()};\n  window.addEventListener("pagehide",function(){window.stopVoice()});\n})();\n'
-          CLASSIC_JS='(function(){\n  "use strict";\n  var base=new URL("./",document.currentScript.src).href;\n  var extra=EXTRA_RECORDINGS;\n  Object.keys(extra).forEach(function(key){if(!MIDO_CLIP_FILES[key])MIDO_CLIP_FILES[key]=base+"classic/"+extra[key]});\n  var recordedFirst=/Android|MicroMessenger|WhatsApp|FBAN|FBAV/i.test(navigator.userAgent||"")||!window.speechSynthesis;\n  if(!recordedFirst)return;\n  var audio=document.createElement("audio");audio.preload="none";audio.setAttribute("playsinline","");audio.setAttribute("webkit-playsinline","");audio.style.display="none";document.body.appendChild(audio);\n  var oldStop=window.stopVoice,oldNext=window.playNextClip;\n  window.PREFER_CLIPS=true;\n  function cancel(){audio.onended=audio.onerror=audio.onplaying=null;try{audio.pause();audio.removeAttribute("src");audio.load()}catch(e){}}\n  window.stopVoice=function(){cancel();return oldStop.apply(this,arguments)};\n  window.playNextClip=function(){\n    var item=midoQueue.shift();\n    if(!item){var cb=midoDoneCb;midoDoneCb=null;if(cb)cb();return}\n    if(item.device){speakDevice(item.device,function(){window.playNextClip()});return}\n    var file=MIDO_CLIP_FILES[item.clip],tk=++midoClipToken;\n    function advance(){if(tk!==midoClipToken)return;cancel();window.playNextClip()}\n    function fail(){\n      if(tk!==midoClipToken)return;cancel();\n      if(!item.retryAudio){item.retryAudio=true;midoQueue.unshift(item);oldNext();return}\n      advance()\n    }\n    audio.src=file;audio.onended=advance;audio.onerror=fail;\n    try{var p=audio.play();if(p&&p.catch)p.catch(fail)}catch(e){fail()}\n  };\n  window.addEventListener("pagehide",function(){window.stopVoice()});\n})();\n'
+          # Neutral neural narration: Piper (local inference at build time, no API keys).
+          GRAMMAR_JS='/* Teacher Mido: recorded lesson audio for mobile browsers. */\n(function(){\n  "use strict";\n  var script=document.currentScript, variant=script.getAttribute("data-variant");\n  var offline=window.MIDO_OFFLINE_AUDIO||null;\n  var base=offline?"":new URL("./",script.src).href;\n  var bilingual=variant!=="english", other=variant==="chinese"?"zh":"ar";\n  var preferRecorded=true;\n  var player=document.createElement("audio");\n  player.preload="none";player.setAttribute("playsinline","");player.setAttribute("webkit-playsinline","");player.volume=1;\n  player.style.display="none";document.body.appendChild(player);\n  var oldStop=window.stopVoice,oldPlay=window.playVoice,oldStatus=window.setVoiceStatus,oldBind=window.bindVoice;\n  var serial=0,now=null,lastNative=null;\n  function msg(en,ar,zh){return variant==="arabic"?en+" • "+ar:variant==="chinese"?en+" • "+zh:en}\n  function status(s){oldStatus(s)}\n  function sync(){if(bilingual)window.syncAllVoice();else window.syncVoice()}\n  function clearPlayer(){serial++;now=null;player.onplaying=player.onended=player.onerror=player.onwaiting=null;try{player.pause();player.removeAttribute("src");player.load()}catch(e){}}\n  window.stopVoice=function(){clearPlayer();lastNative=null;oldStop.apply(this,arguments)};\n  function finish(token,s){if(token!==serial)return;clearPlayer();oldStop();status(s)}\n  function active(lang){if(bilingual)window.activeVoice=lang;window.currentSpeech=player;sync()}\n  function path(lang,n){var key=(variant==="english"?"full":lang)+"/"+("000"+n).slice(-3)+".mp3";return offline?offline[key]:base+key}\n  function recorded(lang,n){\n    window.stopVoice();var token=++serial;now={lang:lang,n:n};active(lang);\n    status(msg("Loading recorded audio…","جاري تحميل الصوت المسجّل…","正在加载录音…"));\n    player.src=path(lang,n);player.playbackRate=state.slow?0.78:1;\n    try{player.preservesPitch=true;player.webkitPreservesPitch=true}catch(e){}\n    player.onplaying=function(){if(token===serial)status(msg("Playing neutral recorded voice","الصوت يعمل الآن","正在播放录音"))};\n    player.onwaiting=function(){if(token===serial)status(msg("Loading audio…","جاري تحميل الصوت…","正在加载音频…"))};\n    player.onended=function(){finish(token,msg("Finished — tap to listen again","انتهى الصوت — اضغط للاستماع مرة أخرى","播放结束，点击重听"))};\n    function fail(){finish(token,msg("Audio could not start. Tap again or open in Chrome.","تعذّر تشغيل الصوت. اضغط عليه مرة أخرى أو افتح الرابط في Chrome.","无法播放，请重试或在 Chrome 中打开。"))}\n    player.onerror=fail;\n    try{var promise=player.play();if(promise&&promise.catch)promise.catch(fail)}catch(e){fail()}\n  }\n  function getLang(id){return bilingual?(id==="playerEn"?"en":other):"en"}\n  function matchedVoice(lang){try{return speechSynthesis.getVoices().some(function(v){return String(v.lang||"").toLowerCase().split(/[-_]/)[0]===lang})}catch(e){return false}}\n  window.playVoice=function(id){\n    var lang=getLang(id),n=Number(state.cur);if(n<1||n>120||!n)return;\n    if(now&&now.lang===lang){window.stopVoice();status(msg("Stopped","تم الإيقاف","已停止"));return}\n    if(preferRecorded||!matchedVoice(lang)){recorded(lang,n);return}\n    if(lastNative&&lastNative.lang===lang&&window.currentSpeech){window.stopVoice();status(msg("Stopped","تم الإيقاف","已停止"));return}\n    oldPlay.apply(this,arguments);lastNative={lang:lang,n:n};\n  };\n  window.setVoiceStatus=function(s){\n    if(lastNative&&/Voice unavailable|Voice not available/i.test(s)){\n      var x=lastNative;preferRecorded=true;recorded(x.lang,x.n);return\n    }\n    oldStatus(s)\n  };\n  window.bindVoice=function(){\n    oldBind.apply(this,arguments);\n    var b=document.getElementById("slowBtn");\n    if(b)b.onclick=function(){state.slow=!state.slow;this.textContent="🐢 Slow "+(state.slow?"ON":"OFF");this.className="voiceBtn vSlow"+(state.slow?" on":"");if(now){player.playbackRate=state.slow?0.78:1}else if(lastNative&&window.currentSpeech){var x=lastNative;window.stopVoice();window.playVoice(x.lang==="en"?"playerEn":variant==="chinese"?"playerZh":"playerAr")}};\n    var el=document.getElementById("voiceStatus");\n    if(el&&!document.getElementById("midoVoiceMode")){\n      var toggle=document.createElement("button");toggle.id="midoVoiceMode";toggle.type="button";toggle.className="voiceBtn";toggle.style.cssText="display:block;margin:8px auto 4px;min-height:38px;font-size:14px;padding:7px 12px";\n      function label(){toggle.textContent=preferRecorded?msg("Use device voice (optional)","استخدام صوت الجهاز (اختياري)","使用设备语音（可选）"):msg("Use neutral recorded voice","استخدام الصوت المسجّل","使用录音")}\n      label();\n      toggle.onclick=function(){window.stopVoice();preferRecorded=!preferRecorded;label();status(preferRecorded?msg("Neutral recorded voice selected","تم اختيار الصوت المسجّل","已选择录音"):msg("Device voice selected; recorded audio available if needed","تم اختيار صوت الجهاز، والصوت المسجّل متاح عند الحاجة","已选择设备语音，必要时会使用录音"))};\n      el.insertAdjacentElement("afterend",toggle);\n    }\n  };\n  if(document.getElementById("voiceEn"))window.bindVoice(state.cur);\n  var download=document.getElementById("offlineBtn");\n  if(download&&!offline)download.onclick=function(){var a=document.createElement("a");a.href=new URL("offline.html",location.href).href;a.download="Mido Grammar "+variant+" - Android.html";document.body.appendChild(a);a.click();a.remove()};\n  if(download&&offline)download.onclick=function(){var a=document.createElement("a");a.href=location.href;a.download="Mido Grammar "+variant+" - Android.html";document.body.appendChild(a);a.click();a.remove()};\n  window.addEventListener("pagehide",function(){window.stopVoice()});\n})();\n'
+          CLASSIC_JS='(function(){\n  "use strict";\n  var base=new URL("./",document.currentScript.src).href;\n  var extra=EXTRA_RECORDINGS;\n  Object.keys(extra).forEach(function(key){if(!MIDO_CLIP_FILES[key])MIDO_CLIP_FILES[key]=base+"classic/"+extra[key]});\n  var recordedFirst=true;\n  if(!recordedFirst)return;\n  var audio=document.createElement("audio");audio.preload="none";audio.setAttribute("playsinline","");audio.setAttribute("webkit-playsinline","");audio.style.display="none";document.body.appendChild(audio);\n  var oldStop=window.stopVoice,oldNext=window.playNextClip;\n  window.PREFER_CLIPS=true;\n  function cancel(){audio.onended=audio.onerror=audio.onplaying=null;try{audio.pause();audio.removeAttribute("src");audio.load()}catch(e){}}\n  window.stopVoice=function(){cancel();return oldStop.apply(this,arguments)};\n  window.playNextClip=function(){\n    var item=midoQueue.shift();\n    if(!item){var cb=midoDoneCb;midoDoneCb=null;if(cb)cb();return}\n    if(item.device){speakDevice(item.device,function(){window.playNextClip()});return}\n    var file=MIDO_CLIP_FILES[item.clip],tk=++midoClipToken;\n    function advance(){if(tk!==midoClipToken)return;cancel();window.playNextClip()}\n    function fail(){\n      if(tk!==midoClipToken)return;cancel();\n      if(!item.retryAudio){item.retryAudio=true;midoQueue.unshift(item);oldNext();return}\n      advance()\n    }\n    audio.src=file;audio.onended=advance;audio.onerror=fail;\n    try{var p=audio.play();if(p&&p.catch)p.catch(fail)}catch(e){fail()}\n  };\n  window.addEventListener("pagehide",function(){window.stopVoice()});\n})();\n'
           from pathlib import Path
-          import argparse, base64, concurrent.futures, json, os, re, shutil, subprocess, tempfile, hashlib, sys
+          import argparse, base64, concurrent.futures, json, os, re, subprocess, tempfile, hashlib, sys, wave, threading
           
           parser=argparse.ArgumentParser()
           parser.add_argument('--site',default='site')
           parser.add_argument('--sample',action='store_true',help='Render only lessons 1, 2, 120 for local playback tests')
-          parser.add_argument('--wasm',help='Local offline eSpeak CLI wrapper for testing; production uses system espeak-ng')
+          parser.add_argument('--models',default='voice-models',help='Directory of pre-downloaded neural voice models')
           args=parser.parse_args()
           site=Path(args.site).resolve()
-          out=site/'voice-android'
+          out=site/'voice-neutral'
           out.mkdir(parents=True,exist_ok=True)
           def var(s,name):
               return json.JSONDecoder().raw_decode(s[re.search(r'var '+name+r'\s*=\s*',s).end():])[0]
@@ -108,32 +125,59 @@ jobs:
               if k not in clips and aliases.get(k,k) not in clips and k not in extra:
                   name=hashlib.sha256(k.encode()).hexdigest()[:16]+'.mp3';extra[k]=name
                   jobs.append(('en',txt,out/'classic'/name))
-          def render(job):
-              lang,t,path=job
-              path.parent.mkdir(parents=True,exist_ok=True)
-              if path.exists() and path.stat().st_size>1000:return
-              t=t.replace('→',' to ').replace('•',', ').replace(' + ',' plus ').replace(' / ',' or ')
-              voice={'en':'en-us+m3','full':'en-us+m3','ar':'ar+m3','zh':'cmn'}[lang]
-              speed='145' if lang=='zh' else '150'
-              with tempfile.TemporaryDirectory() as tmp:
-                  wav=Path(tmp)/'audio.wav'
-                  if args.wasm:
-                      subprocess.run(['node',args.wasm,voice,speed,str(wav),t],check=True,stdout=subprocess.DEVNULL)
-                  else:
-                      subprocess.run(['espeak-ng','-v',voice,'-b','1','-s',speed,'-p','48','-g','3','-a','140','-w',str(wav),'--stdin'],input=t.encode('utf-8'),check=True,stdout=subprocess.DEVNULL)
-                  assert wav.stat().st_size>1000,(lang,t)
-                  subprocess.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-i',str(wav),'-af','highpass=f=80,alimiter=limit=0.9','-ac','1','-ar','22050','-c:a','libmp3lame','-b:a','32k',str(path)],check=True)
-                  assert path.exists() and path.stat().st_size>1000
-          with concurrent.futures.ThreadPoolExecutor(max_workers=min(6,max(2,os.cpu_count() or 2))) as ex:
-              for i,_ in enumerate(ex.map(render,jobs),1):
-                  if i%60==0:print('Rendered',i,'/',len(jobs),flush=True)
+          # Preserve the original classic recordings; only missing clips are synthesized.
+          # Three neutral regional voices, no pitch manipulation and no mechanical fallback.
+          try:
+              from piper_tts import PiperVoice, SynthesisConfig
+          except ImportError:
+              from piper import PiperVoice, SynthesisConfig
+          
+          model_names={'en':'en_US-joe-medium','full':'en_US-joe-medium','ar':'ar_JO-kareem-medium','zh':'zh_CN-chaowen-medium'}
+          model_dir=Path(args.models).resolve()
+          # A separate process for each language avoids phonemizer contention and
+          # reuses one neural model for all its clips.
+          def render_group(group):
+              model_name, group_jobs=group
+              model=PiperVoice.load(str(model_dir/(model_name+'.onnx')))
+              config=SynthesisConfig(length_scale=1.08,noise_scale=0.50,noise_w_scale=0.45)
+              count=0
+              for lang,t,path in group_jobs:
+                  path.parent.mkdir(parents=True,exist_ok=True)
+                  if path.exists() and path.stat().st_size>1000:
+                      count+=1
+                      continue
+                  t=t.replace('→',' to ').replace('•',', ').replace(' + ',' plus ').replace(' / ',' or ')
+                  # The original lessons already contain punctuation; preserve it.
+                  # Add spacing at script boundaries for mixed Arabic/English text.
+                  t=re.sub(r'([A-Za-z])([\u0600-\u06ff\u4e00-\u9fff])',r'\1 \2',t)
+                  t=re.sub(r'([\u0600-\u06ff\u4e00-\u9fff])([A-Za-z])',r'\1 \2',t)
+                  with tempfile.TemporaryDirectory() as tmp:
+                      wav=Path(tmp)/'audio.wav'
+                      with wave.open(str(wav),'wb') as f:
+                          model.synthesize_wav(t,f,syn_config=config)
+                      assert wav.stat().st_size>1000,(lang,t)
+                      subprocess.run(['ffmpeg','-nostdin','-hide_banner','-loglevel','error','-y','-i',str(wav),'-af','highpass=f=65,alimiter=limit=0.95','-ac','1','-ar','22050','-c:a','libmp3lame','-b:a','48k',str(path)],check=True)
+                      assert path.exists() and path.stat().st_size>1000
+                  count+=1
+                  if count%20==0:print(model_name,count,'/',len(group_jobs),flush=True)
+              return count
+          
+          if __name__=='__main__':
+              # Linux fork processes: one English, one Arabic and one Chinese.
+              groups={}
+              for job in jobs:
+                  groups.setdefault(model_names[job[0]],[]).append(job)
+              with concurrent.futures.ProcessPoolExecutor(max_workers=3) as ex:
+                  counts=list(ex.map(render_group,groups.items()))
+              assert sum(counts)==len(jobs)
           print('Rendered',len(jobs),'audio files.',flush=True)
           write(out/'grammar-voice.js',GRAMMAR_JS)
           write(out/'classic-voice.js',CLASSIC_JS.replace('EXTRA_RECORDINGS',json.dumps(extra,ensure_ascii=False)))
           write(out/'robots.txt','User-agent: *\nDisallow: /\n')
           for d,variant in variants.items():
               p=site/d/'index.html';html=read(p)
-              marker='<script src="../voice-android/grammar-voice.js?v=android-20261231a" data-variant="'+variant+'"></script>'
+              marker='<script src="../voice-neutral/grammar-voice.js?v=neutral-20261231b" data-variant="'+variant+'"></script>'
+              html=html.replace('Voice uses the device’s installed language voices.','Neutral recorded speech works without a device voice.').replace('الصوت يعتمد على الأصوات المتاحة في جهازك.','الصوت المسجّل يعمل دون الحاجة إلى أصوات الهاتف.')
               if marker not in html:html=html.replace('</body>',marker+'\n</body>',1)
               write(p,html)
               # Standalone offline download (no Google TTS or external audio dependencies).
@@ -152,17 +196,26 @@ jobs:
               if not p.exists():continue
               html=read(p)
               if 'MIDO_CLIP_FILES' not in html:continue
-              marker='<script src="'+rel+'voice-android/classic-voice.js?v=android-20261231a"></script>'
+              marker='<script src="'+rel+'voice-neutral/classic-voice.js?v=neutral-20261231b"></script>'
               if marker not in html:write(p,html.replace('</body>',marker+'\n</body>',1))
               sw=site/d/'sw.js'
               if sw.exists():
                   txt=read(sw)
-                  txt=re.sub(r"(const CACHE\s*=\s*['\"][^'\"]+?)(['\"])",r"\1-android-v2\2",txt,count=1)
+                  txt=re.sub(r"(const CACHE\s*=\s*['\"][^'\"]+?)(['\"])",r"\1-neutral-v3\2",txt,count=1)
                   write(sw,txt)
           if not args.sample:
               for lang in texts:
                   assert len(list((out/lang).glob('*.mp3')))==120,(lang,'incomplete audio')
-          print('Android voice upgrade is ready:',site,flush=True)
+          for path in (site/'games').rglob('*.html'):
+              html=read(path)
+              updated=re.sub(r'(\b\w+\.pitch\s*=\s*)(?:\d+(?:\.\d+)?|\.\d+)',r'\g<1>1.0',html)
+              if html!=updated:write(path,updated)
+          game_sw=site/'games'/'sw.js'
+          if game_sw.exists():
+              txt=read(game_sw)
+              txt=re.sub(r"(const CACHE\s*=\s*['\"][^'\"]+?)(['\"])",r"\1-neutral-v3\2",txt,count=1)
+              write(game_sw,txt)
+          print('Neutral voice upgrade is ready:',site,flush=True)
           PY
       - name: Configure Pages
         uses: actions/configure-pages@v5
